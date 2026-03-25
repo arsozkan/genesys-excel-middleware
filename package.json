@@ -1,7 +1,7 @@
 {
   "name": "tav-excel-service",
   "version": "1.0.0",
-  "description": "Genesys Digital Bot Flow için JSON → Excel dönüştürme servisi",
+  "description": "Genesys Digital Bot Flow icin JSON -> XLSX + PDF donusturme servisi",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -10,6 +10,7 @@
   "dependencies": {
     "express": "^4.18.2",
     "exceljs": "^4.4.0",
+    "pdfkit": "^0.15.0",
     "uuid": "^9.0.0"
   },
   "devDependencies": {
