@@ -13,7 +13,6 @@ if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR);
 
 const FILE_TTL_MS = parseInt(process.env.FILE_TTL_MINUTES || '10') * 60 * 1000;
 
-// ─── Yardimci: veriyi hazirla (exclude + dateFields) ──────────────────────
 function prepareData(data, excludeKeys = [], dateFields = []) {
   return data.map(row => {
     const clean = {};
@@ -33,7 +32,6 @@ function prepareData(data, excludeKeys = [], dateFields = []) {
   });
 }
 
-// ─── XLSX uret ────────────────────────────────────────────────────────────
 async function generateXlsx(data, columns, filename, sheetName, fileId) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'TAV Excel Service';
@@ -56,6 +54,10 @@ async function generateXlsx(data, columns, filename, sheetName, fileId) {
 
   data.forEach((rowData, i) => {
     const row = sheet.addRow(rowData);
+    // Uzun text icin wrap
+    row.eachCell(cell => {
+      cell.alignment = { wrapText: true, vertical: 'middle' };
+    });
     if (i % 2 === 1) {
       row.eachCell(cell => {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F7FF' } };
@@ -74,7 +76,6 @@ async function generateXlsx(data, columns, filename, sheetName, fileId) {
   return filePath;
 }
 
-// ─── PDF uret ─────────────────────────────────────────────────────────────
 function generatePdf(data, columns, filename, sheetName, fileId) {
   return new Promise((resolve, reject) => {
     const filePath = path.join(TMP_DIR, `${fileId}.pdf`);
@@ -97,65 +98,115 @@ function generatePdf(data, columns, filename, sheetName, fileId) {
        .text(dateStr, { align: 'center' });
     doc.moveDown(0.8);
 
-    // Kolon tanimlamalari
     const cols = columns && columns.length
       ? columns
       : Object.keys(data[0]).map(key => ({ header: key, key, width: 20 }));
 
-    // Sayfa genisligi hesabi
-    const pageWidth = doc.page.width - 80; // 40px margin her iki yanda
+    const pageWidth  = doc.page.width - 80;
     const totalWeight = cols.reduce((s, c) => s + (c.width || 20), 0);
-    const colWidths = cols.map(c => ((c.width || 20) / totalWeight) * pageWidth);
+    const colWidths   = cols.map(c => ((c.width || 20) / totalWeight) * pageWidth);
 
-    const rowHeight = 20;
-    const headerHeight = 22;
-    let startX = 40;
+    const FONT_SIZE   = 8;
+    const CELL_PAD_X  = 5;
+    const CELL_PAD_Y  = 5;
+    const MIN_ROW_H   = 20;
+    const HEADER_H    = 22;
+    const startX      = 40;
+
+    // Satir icin gereken yuksekligi hesapla
+    function calcRowHeight(rowData) {
+      let maxH = MIN_ROW_H;
+      cols.forEach((col, i) => {
+        const val = rowData[col.key] !== undefined && rowData[col.key] !== null
+          ? String(rowData[col.key]) : '';
+        const innerW = colWidths[i] - CELL_PAD_X * 2;
+        // Tahmini satir sayisi
+        const avgCharW = FONT_SIZE * 0.5;
+        const charsPerLine = Math.max(1, Math.floor(innerW / avgCharW));
+        const lines = Math.ceil(val.length / charsPerLine) || 1;
+        const h = lines * (FONT_SIZE + 3) + CELL_PAD_Y * 2;
+        if (h > maxH) maxH = h;
+      });
+      return maxH;
+    }
+
     let y = doc.y;
 
-    // Header satiri
-    doc.rect(startX, y, pageWidth, headerHeight)
-       .fill('#2F5496');
-
+    // Header
+    doc.rect(startX, y, pageWidth, HEADER_H).fill('#2F5496');
     let x = startX;
     cols.forEach((col, i) => {
       doc.fontSize(9).font('Helvetica-Bold').fillColor('#FFFFFF')
-         .text(col.header, x + 4, y + 6, { width: colWidths[i] - 8, lineBreak: false });
+         .text(col.header, x + CELL_PAD_X, y + 6, {
+           width: colWidths[i] - CELL_PAD_X * 2,
+           lineBreak: false,
+           ellipsis: true
+         });
       x += colWidths[i];
     });
-    y += headerHeight;
+    y += HEADER_H;
 
     // Veri satirlari
     data.forEach((row, rowIdx) => {
+      const rowH = calcRowHeight(row);
+
       // Sayfa sonu kontrolu
-      if (y + rowHeight > doc.page.height - 60) {
+      if (y + rowH > doc.page.height - 50) {
         doc.addPage();
         y = 40;
+        // Yeni sayfada header tekrar
+        doc.rect(startX, y, pageWidth, HEADER_H).fill('#2F5496');
+        let hx = startX;
+        cols.forEach((col, i) => {
+          doc.fontSize(9).font('Helvetica-Bold').fillColor('#FFFFFF')
+             .text(col.header, hx + CELL_PAD_X, y + 6, {
+               width: colWidths[i] - CELL_PAD_X * 2,
+               lineBreak: false,
+               ellipsis: true
+             });
+          hx += colWidths[i];
+        });
+        y += HEADER_H;
       }
 
       // Zebra arka plan
       if (rowIdx % 2 === 1) {
-        doc.rect(startX, y, pageWidth, rowHeight).fill('#F2F7FF');
+        doc.rect(startX, y, pageWidth, rowH).fill('#F2F7FF');
       }
 
       // Satir kenarligi
-      doc.rect(startX, y, pageWidth, rowHeight).stroke('#DDDDDD');
+      doc.rect(startX, y, pageWidth, rowH).stroke('#DDDDDD');
 
+      // Dikey kolon cizgileri
+      let lx = startX;
+      cols.forEach((col, i) => {
+        if (i > 0) {
+          doc.moveTo(lx, y).lineTo(lx, y + rowH).stroke('#DDDDDD');
+        }
+        lx += colWidths[i];
+      });
+
+      // Hucre icerikleri — line break aktif, uzun text wrap olur
       x = startX;
       cols.forEach((col, i) => {
         const val = row[col.key] !== undefined && row[col.key] !== null
-          ? String(row[col.key])
-          : '';
-        doc.fontSize(8).font('Helvetica').fillColor('#222222')
-           .text(val, x + 4, y + 6, { width: colWidths[i] - 8, lineBreak: false });
+          ? String(row[col.key]) : '';
+        doc.fontSize(FONT_SIZE).font('Helvetica').fillColor('#222222')
+           .text(val, x + CELL_PAD_X, y + CELL_PAD_Y, {
+             width: colWidths[i] - CELL_PAD_X * 2,
+             height: rowH - CELL_PAD_Y * 2,
+             lineBreak: true,
+             ellipsis: false
+           });
         x += colWidths[i];
       });
-      y += rowHeight;
+
+      y += rowH;
     });
 
     // Footer
-    doc.moveDown(1);
     doc.fontSize(7).fillColor('#AAAAAA')
-       .text(`Toplam ${data.length} kayit`, 40, doc.page.height - 40, { align: 'left' });
+       .text(`Toplam ${data.length} kayit`, 40, doc.page.height - 35, { align: 'left' });
 
     doc.end();
     stream.on('finish', () => resolve(filePath));
@@ -163,7 +214,6 @@ function generatePdf(data, columns, filename, sheetName, fileId) {
   });
 }
 
-// ─── POST /generate-excel ─────────────────────────────────────────────────
 app.post('/generate-excel', async (req, res) => {
   try {
     let { data, columns, filename = 'rapor', sheetName = 'Sayfa1' } = req.body;
@@ -178,21 +228,18 @@ app.post('/generate-excel', async (req, res) => {
       return res.status(400).json({ error: '"data" alani bos veya eksik' });
     }
 
-    const excludeKeys = req.body.exclude || [];
-    const dateFields  = req.body.dateFields || [];
-    const cleanData   = prepareData(data, excludeKeys, dateFields);
-
-    const fileId      = uuidv4();
+    const excludeKeys  = req.body.exclude || [];
+    const dateFields   = req.body.dateFields || [];
+    const cleanData    = prepareData(data, excludeKeys, dateFields);
+    const fileId       = uuidv4();
     const safeFilename = filename.replace(/[^a-zA-Z0-9_\-]/g, '_');
-    const baseUrl     = process.env.BASE_URL || `http://localhost:${process.env.PORT || 3000}`;
+    const baseUrl      = process.env.BASE_URL || `http://localhost:${process.env.PORT || 3000}`;
 
-    // Her iki dosyayi paralel uret
     await Promise.all([
       generateXlsx(cleanData, columns, safeFilename, sheetName, fileId),
       generatePdf(cleanData, columns, safeFilename, sheetName, fileId)
     ]);
 
-    // TTL sonunda ikisini de sil
     setTimeout(() => {
       fs.unlink(path.join(TMP_DIR, `${fileId}.xlsx`), () => {});
       fs.unlink(path.join(TMP_DIR, `${fileId}.pdf`),  () => {});
@@ -213,10 +260,9 @@ app.post('/generate-excel', async (req, res) => {
   }
 });
 
-// ─── GET /download/:fileId/:filename ──────────────────────────────────────
 app.get('/download/:fileId/:filename', (req, res) => {
   const { fileId, filename } = req.params;
-  const ext = path.extname(filename).toLowerCase();
+  const ext      = path.extname(filename).toLowerCase();
   const filePath = path.join(TMP_DIR, `${fileId}${ext}`);
 
   if (!fs.existsSync(filePath)) {
@@ -232,7 +278,17 @@ app.get('/download/:fileId/:filename', (req, res) => {
   res.sendFile(filePath);
 });
 
-// ─── GET /health ──────────────────────────────────────────────────────────
+app.get('/download/:fileId', (req, res) => {
+  const filePath = path.join(TMP_DIR, `${req.params.fileId}.xlsx`);
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'Dosya bulunamadi veya suresi doldu' });
+  }
+  const filename = req.query.filename || 'rapor';
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}.xlsx"`);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.sendFile(filePath);
+});
+
 app.get('/health', (req, res) => {
   const files = fs.readdirSync(TMP_DIR).length;
   res.json({ status: 'ok', tmpFiles: files, uptime: process.uptime() });
